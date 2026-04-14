@@ -1,0 +1,188 @@
+
+<h2 class="sr-only">Lecteur IPTV France — chaînes françaises en direct via iptv-org</h2>
+
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: var(--font-sans); }
+#app { padding: 1rem 0; }
+#header { display: flex; align-items: center; gap: 10px; margin-bottom: 1rem; }
+#header h1 { font-size: 18px; font-weight: 500; color: var(--color-text-primary); }
+#header .badge { font-size: 12px; background: var(--color-background-info); color: var(--color-text-info); padding: 3px 10px; border-radius: var(--border-radius-md); }
+#search { width: 100%; padding: 8px 12px; font-size: 14px; border: 0.5px solid var(--color-border-secondary); border-radius: var(--border-radius-md); background: var(--color-background-primary); color: var(--color-text-primary); margin-bottom: 1rem; }
+#search:focus { outline: none; border-color: var(--color-border-primary); }
+#player-wrap { background: #000; border-radius: var(--border-radius-lg); overflow: hidden; aspect-ratio: 16/9; margin-bottom: 1rem; display: flex; align-items: center; justify-content: center; position: relative; }
+#player-wrap video { width: 100%; height: 100%; display: block; }
+#player-info { position: absolute; top: 10px; left: 12px; background: rgba(0,0,0,0.55); color: #fff; font-size: 13px; padding: 4px 10px; border-radius: 6px; display: none; }
+#no-stream { color: #aaa; font-size: 13px; text-align: center; }
+#grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.channel-card { background: var(--color-background-primary); border: 0.5px solid var(--color-border-tertiary); border-radius: var(--border-radius-md); padding: 10px 8px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 6px; transition: border-color 0.15s; }
+.channel-card:hover { border-color: var(--color-border-secondary); background: var(--color-background-secondary); }
+.channel-card.active { border-color: var(--color-border-info); background: var(--color-background-info); }
+.channel-card img { width: 48px; height: 28px; object-fit: contain; }
+.channel-card .ch-name { font-size: 11px; font-weight: 500; color: var(--color-text-primary); text-align: center; line-height: 1.3; }
+.channel-card .ch-cat { font-size: 10px; color: var(--color-text-secondary); text-align: center; }
+.channel-card .no-stream-tag { font-size: 9px; color: var(--color-text-tertiary); margin-top: 2px; }
+#status { font-size: 13px; color: var(--color-text-secondary); margin-bottom: 0.75rem; min-height: 20px; }
+#loading-bar { height: 2px; background: var(--color-background-info); border-radius: 2px; margin-bottom: 1rem; transition: width 0.3s; }
+</style>
+
+<div id="app">
+  <div id="header">
+    <h1>TV France en direct</h1>
+    <span class="badge" id="count-badge">chargement...</span>
+  </div>
+  <div id="loading-bar" style="width: 20%;"></div>
+  <div id="status">Récupération des données iptv-org...</div>
+  <div id="player-wrap" style="display:none;">
+    <video id="video" controls autoplay></video>
+    <div id="player-info" id="player-info"></div>
+  </div>
+  <input type="text" id="search" placeholder="Rechercher une chaîne..." style="display:none;" />
+  <div id="grid"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.4.12/hls.min.js"></script>
+<script>
+const API = 'https://iptv-org.github.io/api';
+let allChannels = [], streams = [], logos = [];
+let hls = null;
+let activeId = null;
+
+async function fetchAll() {
+  const bar = document.getElementById('loading-bar');
+  const status = document.getElementById('status');
+
+  const [chRes, stRes, loRes] = await Promise.all([
+    fetch(API + '/channels.json'),
+    fetch(API + '/streams.json'),
+    fetch(API + '/logos.json')
+  ]);
+
+  bar.style.width = '60%';
+  status.textContent = 'Traitement des chaînes françaises...';
+
+  const channels = await chRes.json();
+  const streamsData = await stRes.json();
+  const logosData = await loRes.json();
+
+  bar.style.width = '90%';
+
+  allChannels = channels.filter(c => c.country === 'FR' && !c.closed);
+  streams = streamsData;
+  logos = logosData;
+
+  const streamIndex = {};
+  streams.forEach(s => { if (s.channel) streamIndex[s.channel] = s; });
+
+  const logoIndex = {};
+  logos.forEach(l => { if (!logoIndex[l.channel] || l.feed === null) logoIndex[l.channel] = l.url; });
+
+  bar.style.width = '100%';
+  setTimeout(() => { bar.style.display = 'none'; }, 400);
+
+  const withStream = allChannels.filter(c => streamIndex[c.id]);
+  const without = allChannels.filter(c => !streamIndex[c.id]);
+
+  document.getElementById('count-badge').textContent = withStream.length + ' chaînes';
+  document.getElementById('status').textContent = withStream.length + ' chaînes avec flux disponible sur ' + allChannels.length + ' françaises';
+  document.getElementById('search').style.display = 'block';
+
+  renderGrid([...withStream, ...without], streamIndex, logoIndex);
+
+  document.getElementById('search').addEventListener('input', e => {
+    const q = e.target.value.toLowerCase();
+    const filtered = allChannels.filter(c => c.name.toLowerCase().includes(q));
+    const fw = filtered.filter(c => streamIndex[c.id]);
+    const fo = filtered.filter(c => !streamIndex[c.id]);
+    renderGrid([...fw, ...fo], streamIndex, logoIndex);
+  });
+}
+
+function renderGrid(channels, streamIndex, logoIndex) {
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  channels.forEach(ch => {
+    const hasStream = !!streamIndex[ch.id];
+    const card = document.createElement('div');
+    card.className = 'channel-card' + (ch.id === activeId ? ' active' : '');
+    card.dataset.id = ch.id;
+
+    const logoUrl = logoIndex[ch.id];
+    const img = document.createElement('img');
+    img.src = logoUrl || '';
+    img.alt = ch.name;
+    img.onerror = () => { img.style.display = 'none'; };
+    if (!logoUrl) img.style.display = 'none';
+
+    const name = document.createElement('div');
+    name.className = 'ch-name';
+    name.textContent = ch.name;
+
+    const cat = document.createElement('div');
+    cat.className = 'ch-cat';
+    cat.textContent = ch.categories?.[0] || '';
+
+    card.appendChild(img);
+    card.appendChild(name);
+    card.appendChild(cat);
+
+    if (!hasStream) {
+      const tag = document.createElement('div');
+      tag.className = 'no-stream-tag';
+      tag.textContent = 'pas de flux';
+      card.appendChild(tag);
+      card.style.opacity = '0.5';
+    } else {
+      card.addEventListener('click', () => playChannel(ch, streamIndex[ch.id]));
+    }
+
+    grid.appendChild(card);
+  });
+}
+
+function playChannel(ch, stream) {
+  activeId = ch.id;
+  document.querySelectorAll('.channel-card').forEach(c => {
+    c.classList.toggle('active', c.dataset.id === ch.id);
+  });
+
+  const wrap = document.getElementById('player-wrap');
+  wrap.style.display = 'flex';
+  const video = document.getElementById('video');
+  const info = document.getElementById('player-info');
+  info.textContent = ch.name + (stream.quality ? ' · ' + stream.quality : '');
+  info.style.display = 'block';
+
+  document.getElementById('status').textContent = 'Lecture : ' + ch.name + (stream.label ? ' (' + stream.label + ')' : '');
+
+  if (hls) { hls.destroy(); hls = null; }
+
+  const url = stream.url;
+
+  if (Hls.isSupported()) {
+    hls = new Hls({ xhrSetup: (xhr) => {
+      if (stream.referrer) xhr.setRequestHeader('Referer', stream.referrer);
+    }});
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.ERROR, (e, data) => {
+      if (data.fatal) {
+        document.getElementById('status').textContent = 'Erreur de lecture — ce flux peut être géo-bloqué ou hors-ligne.';
+      }
+    });
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = url;
+  } else {
+    document.getElementById('status').textContent = 'HLS non supporté sur ce navigateur.';
+    return;
+  }
+
+  video.play().catch(() => {});
+  wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+fetchAll().catch(e => {
+  document.getElementById('status').textContent = 'Erreur : ' + e.message;
+  document.getElementById('loading-bar').style.display = 'none';
+});
+</script>
